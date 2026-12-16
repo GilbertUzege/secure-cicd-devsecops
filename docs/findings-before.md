@@ -1,0 +1,1 @@
+| Trivy fs | app/requirements.txt | 33 total (1 CRITICAL, 11 HIGH, 19 MEDIUM, 2 LOW); 12 at HIGH+ | 0 (report) / 1 (HIGH+ gate) |
