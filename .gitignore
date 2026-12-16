@@ -226,4 +226,5 @@ __marimo__/
 .terraform/
 *.tfstate
 *.tfstate.*
-*.tfvarsscan-results/
+*.tfvars
+scan-results/
