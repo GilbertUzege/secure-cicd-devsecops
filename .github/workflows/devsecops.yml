@@ -1,0 +1,164 @@
+name: DevSecOps Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# FLAW (baseline): every job's GITHUB_TOKEN gets write access to everything
+permissions: write-all
+
+# Pinned tool versions, changed only by a reviewed commit
+env:
+  GITLEAKS_VERSION: "8.21.2"
+  TRIVY_VERSION: "0.69.3"
+  SEMGREP_VERSION: "1.189.0"
+  CHECKOV_VERSION: "3.4.15"
+
+jobs:
+  # ---------------------------------------------------------------- 1. Secrets
+  secret-scan:
+    name: Secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSLO "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          sha256sum --check --ignore-missing "gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          tar xzf "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks
+          sudo mv gitleaks /usr/local/bin/
+
+      - name: Scan every commit
+        run: gitleaks git --redact --verbose --report-format sarif --report-path gitleaks.sarif
+
+      - name: Upload results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  # ------------------------------------------------------------------- 2. SAST
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Semgrep
+        run: pipx install "semgrep==${SEMGREP_VERSION}"
+
+      - name: Scan source code (registry + custom rules)
+        run: |
+          semgrep scan --metrics=off --error \
+            --config p/python --config p/flask --config .semgrep/ \
+            --sarif --output semgrep.sarif app/
+
+      - name: Upload results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  # ----------------------------------------------------------- 3. Dependencies
+  dependency-scan:
+    name: Dependencies (Trivy fs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          sha256sum --check --ignore-missing "trivy_${TRIVY_VERSION}_checksums.txt"
+          tar xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          sudo mv trivy /usr/local/bin/
+
+      - name: Report - all findings to SARIF
+        run: trivy fs --scanners vuln --format sarif --output trivy-fs.sarif app/
+
+      - name: Gate - fail on HIGH/CRITICAL
+        run: trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 app/
+
+      - name: Upload results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-dependencies
+
+  # --------------------------------------------------- 4. Infrastructure as code
+  iac-scan:
+    name: IaC (Checkov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Checkov
+        run: pipx install "checkov==${CHECKOV_VERSION}"
+
+      - name: Report - all findings to SARIF
+        run: |
+          checkov -d . --framework terraform dockerfile github_actions \
+            --quiet --soft-fail -o sarif --output-file-path checkov-sarif
+
+      - name: Gate - fail on any failed check
+        run: checkov -d . --framework terraform dockerfile github_actions --quiet --compact
+
+      - name: Upload results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: checkov-sarif
+          category: checkov
+
+  # ------------------------------------------------------- 5. Container image
+  container-scan:
+    name: Container image (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t devnotes:${{ github.sha }} .
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          sha256sum --check --ignore-missing "trivy_${TRIVY_VERSION}_checksums.txt"
+          tar xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          sudo mv trivy /usr/local/bin/
+
+      - name: Report - all findings to SARIF
+        run: |
+          trivy image --scanners vuln,secret --format sarif \
+            --output trivy-image.sarif devnotes:${{ github.sha }}
+
+      - name: Gate - fail on fixable HIGH/CRITICAL
+        run: |
+          trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
+            --ignore-unfixed --exit-code 1 devnotes:${{ github.sha }}
+
+      - name: Upload results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
