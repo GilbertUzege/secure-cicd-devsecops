@@ -162,3 +162,22 @@ jobs:
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
+  
+  # ------------------------------------------------- 6. Security regression tests
+  unit-tests:
+    name: Unit & security regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install -r app/requirements.txt "pytest==9.2.0"
+
+      - name: Run tests
+        run: python -m pytest -v tests/
+        
+  
