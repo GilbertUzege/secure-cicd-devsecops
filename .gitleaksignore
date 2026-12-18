@@ -1,0 +1,8 @@
+# Rotated 2026-12-18: lab test token (dnt_test_...) was committed in the baseline.
+# The value was replaced with runtime secrets and is no longer valid anywhere.
+# These entries silence ONLY these exact historical findings (commit:file:rule:line).
+61a97605061ca7b0f1c29743370667a5b45b4b51:Dockerfile:generic-api-key:5
+4befcc01641735291dacb05123c2d8668b36eedc:app/config.py:generic-api-key:4
+0cb112227d76a288c9c5bf2ef9b8a37020287125:Dockerfile:generic-api-key:561a97605061ca7b0f1c29743370667a5b45b4b51:Dockerfile:generic-api-key:5
+4befcc01641735291dacb05123c2d8668b36eedc:app/config.py:generic-api-key:4
+0cb112227d76a288c9c5bf2ef9b8a37020287125:Dockerfile:generic-api-key:5

@@ -1,4 +1,7 @@
-# FLAW (CWE-798): credentials hard-coded and committed to source control.
-# These are fake test values created for this lab and have never been valid anywhere.
-SECRET_KEY = "dev-flask-secret-please-change"
-API_TOKEN = "dnt_test_7Rq2Lx9VbK4mZp8Wc1Ty6Hs3Nf5Gd0Ja"
+"""Configuration is read from the environment at start-up - never from source code."""
+import os
+
+# Fail closed: if a secret is missing, the app refuses to start instead of
+# silently running with a weak default.
+SECRET_KEY = os.environ["SECRET_KEY"]
+API_TOKEN = os.environ["API_TOKEN"]
