@@ -7,8 +7,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# FLAW (baseline): every job's GITHUB_TOKEN gets write access to everything
-permissions: write-all
+# FIX: deny everything by default; each job requests only what it needs
+permissions: {}
 
 # Pinned tool versions, changed only by a reviewed commit
 env:
@@ -22,11 +22,15 @@ jobs:
   secret-scan:
     name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read          # read the code
+      security-events: write  # upload SARIF to the Security tab
     steps:
       - name: Check out full history
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Gitleaks (checksum verified)
         run: |
@@ -43,7 +47,7 @@ jobs:
 
       - name: Upload results to the Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks
@@ -52,13 +56,18 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Semgrep
         run: pipx install "semgrep==${SEMGREP_VERSION}"
 
-      - name: Scan source code (registry + custom rules)
+      - name: Scan source code and Terraform (registry + custom rules)
         run: |
           semgrep scan --metrics=off --error \
             --config p/python --config p/flask --config .semgrep/ \
@@ -66,7 +75,7 @@ jobs:
 
       - name: Upload results to the Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -75,8 +84,13 @@ jobs:
   dependency-scan:
     name: Dependencies (Trivy fs)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Trivy (checksum verified)
         run: |
@@ -96,7 +110,7 @@ jobs:
 
       - name: Upload results to the Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-dependencies
@@ -105,8 +119,13 @@ jobs:
   iac-scan:
     name: IaC (Checkov)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Checkov
         run: pipx install "checkov==${CHECKOV_VERSION}"
@@ -121,7 +140,7 @@ jobs:
 
       - name: Upload results to the Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: checkov-sarif
           category: checkov
@@ -130,8 +149,13 @@ jobs:
   container-scan:
     name: Container image (Trivy)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build image
         run: docker build -t devnotes:${{ github.sha }} .
@@ -158,19 +182,23 @@ jobs:
 
       - name: Upload results to the Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
-  
+
   # ------------------------------------------------- 6. Security regression tests
   unit-tests:
     name: Unit & security regression tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read          # tests need nothing else
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
 
@@ -180,4 +208,3 @@ jobs:
       - name: Run tests
         run: python -m pytest -v tests/
         
-  
