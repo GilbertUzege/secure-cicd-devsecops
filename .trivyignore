@@ -1,0 +1,6 @@
+# CVE-2025-47273 (setuptools 70.3.0): false positive.
+# Reported only from the base image's third-party SBOM describing how CPython was built.
+# Verified 2026-12-18: setuptools is not installed in devnotes:hardened
+# ("pip list" does not list it; "import setuptools" raises ModuleNotFoundError).
+# Expires so the decision is re-checked after the next base-image update.
+CVE-2025-47273 exp:2027-03-31

@@ -1,6 +1,11 @@
 # Minimal, current base image pinned by digest (tag kept for readability)
 FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
+# Apply Debian security updates released after the base image was built
+RUN apt-get update \
+ && apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/*
+
 # No .pyc files, unbuffered logs, no pip cache in the image
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
