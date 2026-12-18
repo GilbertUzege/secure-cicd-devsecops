@@ -1,0 +1,14 @@
+# Keep the build context small and free of secrets/junk
+.git
+.github
+.venv
+**/__pycache__
+**/*.pyc
+scan-results
+terraform
+docs
+.semgrep
+.gitleaksignore
+*.md
+Dockerfile
+.dockerignore

@@ -1,13 +1,31 @@
-# FLAW: full, end-of-life base image with hundreds of OS-level CVEs
-FROM python:3.8
+# Minimal, current base image pinned by digest (tag kept for readability)
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
-# FLAW: ADD instead of COPY, and the whole build context is copied in
-ADD . /app
-WORKDIR /app/app
+# No .pyc files, unbuffered logs, no pip cache in the image
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# Dedicated unprivileged user with no login shell
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+
+WORKDIR /app
+
+# Dependencies first (cached layer), then only the application code
+COPY app/requirements.txt .
 RUN pip install -r requirements.txt
+COPY app/ .
 
-EXPOSE 5000
-# FLAW: no USER instruction -> container runs as root
-# FLAW: no HEALTHCHECK
-CMD ["python", "app.py"]
+# Drop root before the app starts
+USER 10001:10001
+
+EXPOSE 8000
+
+# Lets Docker / orchestrators detect a hung app (slim has no curl, so use Python)
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200 else 1)"]
+
+# Production server instead of Flask's debug server
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "app:app"]
