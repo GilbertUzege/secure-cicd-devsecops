@@ -62,7 +62,7 @@ jobs:
         run: |
           semgrep scan --metrics=off --error \
             --config p/python --config p/flask --config .semgrep/ \
-            --sarif --output semgrep.sarif app/
+            --sarif --output semgrep.sarif app/ terraform/
 
       - name: Upload results to the Security tab
         if: always()

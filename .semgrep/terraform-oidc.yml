@@ -1,0 +1,36 @@
+# Custom rules closing a Checkov blind spot: GitHub OIDC trust without a subject condition.
+rules:
+  - id: devnotes-github-oidc-trust-without-sub
+    languages: [hcl]
+    severity: ERROR
+    message: GitHub OIDC trust policy does not pin the token subject (sub) - any GitHub repository could assume this role.
+    metadata: {cwe: "CWE-284: Improper Access Control", category: security}
+    patterns:
+      - pattern: |
+          statement {
+            ...
+            actions = [..., "sts:AssumeRoleWithWebIdentity", ...]
+            ...
+          }
+      - pattern-not: |
+          statement {
+            ...
+            condition {
+              ...
+              variable = "token.actions.githubusercontent.com:sub"
+              ...
+            }
+            ...
+          }
+
+  - id: devnotes-github-oidc-trust-without-sub-json
+    languages: [hcl]
+    severity: ERROR
+    message: GitHub OIDC trust policy (jsonencode) has no Condition block - any GitHub repository could assume this role.
+    metadata: {cwe: "CWE-284: Improper Access Control", category: security}
+    patterns:
+      - pattern: |
+          {..., Action = "sts:AssumeRoleWithWebIdentity", ...}
+      - pattern-not: |
+          {..., Condition = $C, ...}
+          
