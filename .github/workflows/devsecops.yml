@@ -16,6 +16,7 @@ env:
   TRIVY_VERSION: "0.69.3"
   SEMGREP_VERSION: "1.189.0"
   CHECKOV_VERSION: "3.4.15"
+  COSIGN_VERSION: "3.1.7"
 
 jobs:
   # ---------------------------------------------------------------- 1. Secrets
@@ -187,6 +188,30 @@ jobs:
           sarif_file: trivy-image.sarif
           category: trivy-image
 
+      - name: Smoke test - start the image and check it really works
+        run: |
+          docker run -d --name smoke -p 8000:8000 \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
+            -e API_TOKEN="$(openssl rand -hex 32)" \
+            devnotes:${{ github.sha }}
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/health && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8000/health || { docker logs smoke; exit 1; }
+          test "$(docker exec smoke id -u)" = "10001"
+          docker rm -f smoke
+
+      - name: Save the exact scanned image for the publish job
+        run: docker save devnotes:${{ github.sha }} | gzip > image.tar.gz
+
+      - name: Hand the image to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 1
+
   # ------------------------------------------------- 6. Security regression tests
   unit-tests:
     name: Unit & security regression tests
@@ -207,4 +232,74 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -v tests/
-        
+
+    # ------------------------------------------- 7. Publish, sign and attest (main only)
+  publish:
+    name: Publish & sign image (GHCR + Cosign)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [secret-scan, sast, dependency-scan, iac-scan, container-scan, unit-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push the image to GHCR
+      id-token: write   # OIDC identity for keyless Cosign signing
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Download the exact image that was scanned
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: image
+
+      - name: Load image
+        run: gunzip -c image.tar.gz | docker load
+
+      - name: Install Cosign (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
+          curl -sSLO "$base/cosign-linux-amd64"
+          curl -sSLO "$base/cosign_checksums.txt"
+          sha256sum --check --ignore-missing cosign_checksums.txt
+          sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+
+      - name: Install Trivy (checksum verified, for the SBOM)
+        run: |
+          cd /tmp
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          sha256sum --check --ignore-missing "trivy_${TRIVY_VERSION}_checksums.txt"
+          tar xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          sudo mv trivy /usr/local/bin/
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push to GHCR and record the digest
+        id: push
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag "devnotes:${GITHUB_SHA}" "$IMAGE:${GITHUB_SHA}"
+          docker push "$IMAGE:${GITHUB_SHA}"
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE:${GITHUB_SHA}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Published \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign the image (keyless - Sigstore)
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Generate an SBOM and attest it to the image
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          trivy image --format cyclonedx --output sbom.cdx.json "devnotes:${GITHUB_SHA}"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "${IMAGE}@${DIGEST}"
