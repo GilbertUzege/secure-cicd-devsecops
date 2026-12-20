@@ -1,4 +1,5 @@
 name: Rollback production
+run-name: "Rollback to ${{ inputs.digest }} - ${{ inputs.reason }}"
 
 on:
   workflow_dispatch:
@@ -98,4 +99,3 @@ jobs:
             echo "- Reason: ${REASON}"
             echo "- Requested by: ${GITHUB_ACTOR}"
           } >> "$GITHUB_STEP_SUMMARY"
-           
