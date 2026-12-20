@@ -303,3 +303,74 @@ jobs:
         run: |
           trivy image --format cyclonedx --output sbom.cdx.json "devnotes:${GITHUB_SHA}"
           cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "${IMAGE}@${DIGEST}"
+    # ----------------------------------- 8. Deploy to production (manual approval)
+  deploy:
+    name: Deploy to production (approval required)
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: production          # pauses here until a required reviewer approves
+    concurrency:
+      group: production         # never two deployments at once
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write           # move the "production" tag in GHCR
+    steps:
+      - name: Install Cosign (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
+          curl -sSLO "$base/cosign-linux-amd64"
+          curl -sSLO "$base/cosign_checksums.txt"
+          sha256sum --check --ignore-missing cosign_checksums.txt
+          sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+
+      - name: Verify signature and SBOM attestation before deploying
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          IDENTITY="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/devsecops.yml@refs/heads/main"
+          ISSUER="https://token.actions.githubusercontent.com"
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+          cosign verify-attestation --type cyclonedx "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+          echo "Signature and SBOM attestation verified for ${IMAGE}@${DIGEST}"
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Smoke test the exact signed image
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          docker run -d --name prod-check -p 8000:8000 \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
+            -e API_TOKEN="$(openssl rand -hex 32)" \
+            "${IMAGE}@${DIGEST}"
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/health && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8000/health || { docker logs prod-check; exit 1; }
+          docker rm -f prod-check
+
+      - name: Promote - point the production tag at the verified digest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          PREVIOUS=$(docker buildx imagetools inspect "${IMAGE}:production" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest || true)
+          docker buildx imagetools create --tag "${IMAGE}:production" "${IMAGE}@${DIGEST}"
+          {
+            echo "### Deployed to production"
+            echo "- Image: \`${IMAGE}@${DIGEST}\`"
+            echo "- Previous production digest: \`${PREVIOUS:-none}\` (use this for rollback)"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+           
