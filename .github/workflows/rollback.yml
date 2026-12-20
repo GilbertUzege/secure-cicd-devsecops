@@ -1,0 +1,101 @@
+name: Rollback production
+
+on:
+  workflow_dispatch:
+    # checkov:skip=CKV_GHA_7:Rollback builds nothing - the input only selects an already signed and verified digest
+    inputs:
+      digest:
+        description: "Signed image digest to roll back to (sha256:...)"
+        required: true
+        type: string
+      reason:
+        description: "Why are you rolling back? (recorded in the deployment summary)"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  COSIGN_VERSION: "3.1.7"
+
+jobs:
+  rollback:
+    name: Roll back production to a verified earlier image
+    runs-on: ubuntu-latest
+    environment:
+      name: production          # same approval gate as a normal deployment
+    concurrency:
+      group: production         # can never overlap with a deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Validate the digest format
+        env:
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Not a valid sha256 digest - refusing to continue"
+            exit 1
+          fi
+
+      - name: Install Cosign (checksum verified)
+        run: |
+          cd /tmp
+          base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
+          curl -sSLO "$base/cosign-linux-amd64"
+          curl -sSLO "$base/cosign_checksums.txt"
+          sha256sum --check --ignore-missing cosign_checksums.txt
+          sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+
+      - name: Verify the target was signed by our main pipeline
+        env:
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          IDENTITY="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/devsecops.yml@refs/heads/main"
+          ISSUER="https://token.actions.githubusercontent.com"
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+          cosign verify-attestation --type cyclonedx "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+          echo "Verified: ${IMAGE}@${DIGEST}"
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Smoke test the rollback target
+        env:
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker run -d --name rb-check -p 8000:8000 \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
+            -e API_TOKEN="$(openssl rand -hex 32)" \
+            "${IMAGE}@${DIGEST}"
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/health && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8000/health || { docker logs rb-check; exit 1; }
+          docker rm -f rb-check
+
+      - name: Point production back at the verified digest
+        env:
+          DIGEST: ${{ inputs.digest }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          PREVIOUS=$(docker buildx imagetools inspect "${IMAGE}:production" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest || true)
+          docker buildx imagetools create --tag "${IMAGE}:production" "${IMAGE}@${DIGEST}"
+          {
+            echo "### Production rolled back"
+            echo "- Now running: \`${IMAGE}@${DIGEST}\`"
+            echo "- Replaced: \`${PREVIOUS:-none}\`"
+            echo "- Reason: ${REASON}"
+            echo "- Requested by: ${GITHUB_ACTOR}"
+          } >> "$GITHUB_STEP_SUMMARY"
+           
